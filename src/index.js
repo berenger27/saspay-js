@@ -74,9 +74,14 @@ function randomUuid() {
     const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   }
-  throw new SasPayError("No crypto.randomUUID available in this runtime; pass idempotencyKey explicitly.", {
-    code: "NO_CRYPTO",
-  });
+  // Node 18 has no global crypto by default. An idempotency key only needs
+  // to be unique per intention, so fall back to time + Math.random bytes.
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function isPlainObject(v) {
@@ -361,7 +366,16 @@ export async function verifyWebhookSignature({
   message.set(prefix, 0);
   message.set(body, prefix.length);
 
-  const subtle = globalThis.crypto && globalThis.crypto.subtle;
+  let subtle = globalThis.crypto && globalThis.crypto.subtle;
+  if (!subtle) {
+    // Node 18: Web Crypto lives in node:crypto, not on the global.
+    try {
+      const nodeCrypto = await import("node:crypto");
+      subtle = nodeCrypto.webcrypto && nodeCrypto.webcrypto.subtle;
+    } catch {
+      subtle = null;
+    }
+  }
   if (!subtle) {
     throw new SasPayError(
       "Web Crypto (crypto.subtle) is unavailable in this runtime; cannot verify the webhook signature.",
